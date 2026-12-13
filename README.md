@@ -95,7 +95,11 @@ Shizuku 的 `api` / `provider` 两个 aar 首次运行自动下到 `.deps/`。
 - 注入改的是内存态，重启即失效；开机脚本会补特权权限，OTA 后要重新部署。
 - 解禁要等注入跑起来。注入硬超时或载荷缺失时三件套仍是禁用态，只能在面板点一次「恢复三件套」（回装，约 2 分钟）。
 - 补完权限后立刻冷启动 GMS，有概率先掉一次进程（`Not the approved domain verification agent`），约 30 秒自行恢复；单独冷启动不复现。
-- 认证修补只改 Play 的本地拦截清单：搜索、Play Pass、结账仍会被服务端拒绝；Play 清数据或服务端刷回之后要重新修补（`CERT` 红了就补）。
+- 认证修补只改 Play 的本地拦截清单（去掉整页拦截）。**搜索、游戏、Play Pass、结账是服务端按设备指纹判定的降级面，
+  本地改不了**：Play 设置 → 关于里的「Play 保护机制认证」写「设备未通过认证」时，这四个面就是不可用的，
+  修补成功也不会恢复。Play 清数据或服务端刷回之后要重新修补（`CERT` 红了就补），但这只影响整页拦截，不影响这四个面。
+- 设备的 `ro.build.fingerprint`（`StepX/pandora`）不在 Google 认证库，网页注册 `google.com/android/uncertified`
+  会直接拒收本机 Android ID（输入框标红）。无 root、bootloader 锁定，改指纹不可行 —— 认证问题在服务端，本地无解。
 - 点 Play 的账号管理页、Gemini 的「屏幕上的内容」会闪退：两处分别跳 `SYNC_SETTINGS` 和 `VOICE_INPUT_SETTINGS`，StepOS 的 Settings 没有这两页，抛 `ActivityNotFoundException`。
 - 第三方应用调 Google 账号快捷登录，登录弹窗不出来：Credential Manager 只认系统分区的 GMS，本工具的 GMS 在 `/data/app`。
 

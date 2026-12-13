@@ -49,17 +49,91 @@ final class CertFix {
     }
 
     /**
+     * 轻量刷新：只清缓存（--cache-only）→ 安全重启 GMS → 触发 Checkin → 停 Play。
+     *
+     * 纯走 shell，不重启容器、不依赖网关，也不动账号、权限和 files/databases 里的认证补丁：
+     *   - 治头像变成首字母（GMS 换版或重装后重建的空 profile 缓存，README §8.1.1）；
+     *   - 在打完认证补丁后尝试主动刷新合规与 Checkin 状态（README §8.8.4）。
+     *
+     * 必须带 --cache-only：去掉这个参数会变成清整包数据，账号和认证补丁会一起被删掉。
+     */
+    static boolean refresh(Shell sh, Reporter r) {
+        r.line("── 刷新缓存与 Checkin ──", Reporter.STEP);
+        r.line("清缓存、重启 GMS/Play 并触发 Checkin（不掉账号与补丁）。", Reporter.INFO);
+
+        SelfHeal.Status st = SelfHeal.snapshot(sh);
+        if (st.gmsVer <= 0 || st.playVer <= 0) {
+            r.line("GMS 或 Play 未安装，请先安装。", Reporter.BAD);
+            return false;
+        }
+        if (st.gmsOff() || st.playOff()) {
+            r.line("GMS 或 Play 已禁用，请先执行「一键修复」。", Reporter.BAD);
+            return false;
+        }
+        if (Thread.currentThread().isInterrupted()) return false;
+
+        r.line("  1/4 停 Play 并清 GMS / Play 缓存", Reporter.INFO);
+        sh.exec("am force-stop " + SelfHeal.PLAY, 30);
+        sleep(600);
+        if (Thread.currentThread().isInterrupted()) return false;
+
+        boolean cacheOk = true;
+        String[] pkgs = {SelfHeal.GMS, SelfHeal.PLAY};
+        String[] names = {"GMS", "Play"};
+        for (int i = 0; i < pkgs.length; i++) {
+            Shell.Exec e = sh.exec("pm clear --cache-only " + pkgs[i], 40);
+            String out = e.stdout();
+            boolean ok = e.ok() && out.contains("Success");
+            if (!ok) cacheOk = false;
+            r.line("      " + names[i] + " 缓存 → "
+                    + (ok ? "已清" : (out.isEmpty() ? "失败（" + e.describe() + "）" : first(out))),
+                    ok ? Reporter.OK : Reporter.WARN);
+        }
+        if (Thread.currentThread().isInterrupted()) return false;
+
+        r.line("  2/4 重启 GMS（让 people / 合规模块重新就绪）", Reporter.INFO);
+        SelfHeal.gmsRestart(sh, r, false);
+        if (Thread.currentThread().isInterrupted()) return false;
+
+        if (!SelfHeal.gmsAlive(sh)) {
+            r.line("GMS 重启后没拉起来 · 先点「修复 → 一键修复」检查权限和进程状态。",
+                    Reporter.BAD);
+            return false;
+        }
+
+        r.line("  3/4 触发一次 GMS Checkin 广播", Reporter.INFO);
+        Shell.Exec bc = sh.exec(
+                "am broadcast -a com.google.android.gms.auth.GOOGLE_ACCOUNT_CHANGE"
+                        + " -c com.google.android.gms.auth.category.ACCOUNT_ADDED"
+                        + " -p " + SelfHeal.GMS, 30);
+        boolean bcOk = bc.ok();
+        r.line("      Checkin 广播 → " + (bcOk ? "已发送" : "失败（" + bc.describe() + "）"),
+                bcOk ? Reporter.OK : Reporter.WARN);
+        sleep(2000);
+        if (Thread.currentThread().isInterrupted()) return false;
+
+        r.line("  4/4 停止 Play（下次打开按新缓存与新连接冷启动）", Reporter.INFO);
+        sh.exec("am force-stop " + SelfHeal.PLAY, 30);
+
+        if (!cacheOk || !bcOk) {
+            r.line("部分步骤有警告，GMS 已就绪，可打开 Play 查看。", Reporter.WARN);
+            return true;
+        }
+        r.line("刷新完成，可重新打开 Play 商店。", Reporter.OK);
+        return true;
+    }
+
+    /**
      * @param rollback true = 把上次补丁逆回去（载荷的 rollback 分支），
      *                 false = 清空拦截清单（patch 分支）
      */
     static boolean run(Context ctx, Shell sh, Gateway gw, Reporter r, boolean rollback) {
         if (rollback) {
             r.line("── 认证修补回滚 ──", Reporter.STEP);
-            r.line("把 cache 与 phenotype.db 恢复成上次补丁前的样子；之后拦截页会回来。",
-                    Reporter.INFO);
+            r.line("还原 cache 与 phenotype.db 到补丁前状态。", Reporter.INFO);
         } else {
             r.line("── 认证拦截修补 ──", Reporter.STEP);
-            r.line("只关 Play 本地的拦截页；搜索、Play Pass、结账是服务端判定。", Reporter.INFO);
+            r.line("仅清空 Play 本地拦截清单（不改变服务端认证）。", Reporter.INFO);
         }
 
         // 载荷得是最新的：修补走的是 boot.py 的 probe 通道，旧版 boot.py 没有这条分支

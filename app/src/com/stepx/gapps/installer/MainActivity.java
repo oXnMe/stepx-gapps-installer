@@ -109,8 +109,8 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
             "PLAY·PERM", "GMS·PERM", "DL·VPN", "BATTERY", "BINDER", "CERT",
     };
 
-    /** 状态格高度。和格子内部三行（标签/值/状态条）是绑定关系，只改一边会切字。 */
-    private static final int CELL_H = 50;
+    /** 状态格高度。和格子内部三行（标签/值/底条）是绑定关系，只改一边会切字。 */
+    private static final int CELL_H = 52;
 
     /**
      * 版本钮的四种结果（外加「还没查」）。
@@ -164,10 +164,13 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
     private Ui.Theme th;
     private SharedPreferences prefs;
 
+    private LinearLayout badgeBox;
+    private Glyph.Led badgeDot;
     private TextView badge;
+    private Glyph.HealthBar healthBar;
     private TextView statusSummary;
-    /** 版本号旁边那颗小符号：检查更新的唯一入口，也是结果的唯一显示位。 */
-    private TextView verDot;
+    /** 版本号旁的自绘更新状态章：检查更新入口与结果展示位。 */
+    private Glyph.UpdateBadge verDot;
     private int verState = V_IDLE;
     private volatile boolean verChecking;
     private Update.Info verInfo;
@@ -176,6 +179,7 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
     private TextView scanAt;
     private TextView scanSum;
     private final List<CellView> cells = new ArrayList<>();
+
     /** 每个状态格最后一次写入的内容，诊断里按原样输出（下标与 CELLS 对齐）。 */
     private final String[] cellDump = new String[CELLS.length];
 
@@ -380,10 +384,14 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
 
     private void buildUi() {
         Ui.T = th;
+        // 主题或字号切换后重建量高替身，确保 probeView 与新 activity 口径完全一致
+        probe = null;
 
         final int pad = dp(16);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
         root.setBackground(Ui.backdrop(this));
         root.setPadding(pad, pad, pad, pad);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -393,72 +401,53 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         });
 
         root.addView(header(), Ui.lp(dp(52), 0));
-        root.addView(accentLine(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(7)));
 
-        // 状态区压缩成 3 列 × 4 行（原来是 2 列 × 6 行，白占 160dp）。
-        // 高度固定、不吸剩余空间：多出来的地方全给日志卡，一屏才不会下半截空着。
+        healthBar = new Glyph.HealthBar(this, CELLS.length, th.sub);
+        if (probing) healthBar.scanning(true);
+        root.addView(healthBar, Ui.lp(dp(8), dp(6)));
+
+        // 状态区压缩成 3 列 × 4 行，高度固定，剩余空间全给活动控制台。
         LinearLayout status = new LinearLayout(this);
         status.setOrientation(LinearLayout.VERTICAL);
         status.setPadding(0, dp(10), 0, 0);
-        status.addView(sectionHead(), Ui.lp(dp(20), 0));
-        status.addView(statusGrid(), Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(7)));
+        status.addView(sectionHead(), Ui.lp(dp(26), 0));
+        status.addView(statusGrid(), Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(8)));
         root.addView(status, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 日志卡吃掉状态区以下的全部剩余空间，按钮直接贴在它下面。
-        //
-        // 之前这里写死 200dp，再拿一个 weight=1 的空 View 把按钮顶到底 —— 结果
-        // 日志框和主按钮之间横着一条一百多 dp 的空白带，看着像少了块东西。
-        // 现在改成卡片自己长：多出来的高度进了日志区（能多显示几行），
-        // 卡片有描边和头尾栏，内部留白读作内边距，而不是「中间一个洞」。
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         cardLp.topMargin = dp(10);
         root.addView(activityCard(), cardLp);
 
-        bFlow = Ui.button(this, "一键全流程", Ui.PRIMARY);
-        // 文案由面板决定（见 paint）：三件套被系统禁掉时它是「恢复三件套」，
-        // 点下去只走阶段 D + 重注入，不重复自检和装包。
+        bFlow = Ui.button(this, flowRecover ? "恢复三件套" : "一键全流程", Ui.PRIMARY);
+        Ui.stylePrimaryTone(this, bFlow, flowRecover);
         bFlow.setOnClickListener(v -> {
             if (flowRecover) runTask("恢复三件套", () -> doFix("恢复"));
             else startFlow();
         });
-        root.addView(bFlow, Ui.lp(dp(54), dp(10)));
+        root.addView(bFlow, Ui.lp(dp(52), dp(12)));
 
-        bPick = Ui.button(this, "选包", Ui.GHOST);
-        bInst = Ui.button(this, "安装", Ui.GHOST);
-        bInject = Ui.button(this, "注入", Ui.GHOST);
-        bFix = Ui.button(this, "修复", Ui.GHOST);
-        // 认证相关的两个动作（打补丁 / 回滚）放在同一个入口里 ——
-        // 它们是一件事的两头，分两个按钮容易让人「补丁打坏了却找不到退路」。
-        bRoll = Ui.button(this, "认证", Ui.GHOST);
+        bPick = Ui.dockKey(this, Glyph.Action.PICK, "选包");
+        bInst = Ui.dockKey(this, Glyph.Action.INSTALL, "安装");
+        bInject = Ui.dockKey(this, Glyph.Action.INJECT, "注入");
+        bFix = Ui.dockKey(this, Glyph.Action.REPAIR, "修复");
+        bRoll = Ui.dockKey(this, Glyph.Action.CERT, "认证");
 
-        bPick.setOnClickListener(v -> {
-            // 这里原来有一条「已经选齐了就直接跳选择器」的捷径，去掉了：
-            // 点「选包」的意图经常是「换一套包」，直接甩进系统文件选择器，
-            // 等于把「在线获取」这条更省事的路藏起来 —— 用户看到的是
-            // 自己刚点了在线获取，再点选包就被弹到下载目录里翻文件。
-            // 现在每次都先出弹窗，由用户在「去选包 / 在线获取」里自己挑。
-            showPickTip(this::launchPicker, null);
-        });
+        bPick.setOnClickListener(v -> showPickTip(this::launchPicker, null));
         bInst.setOnClickListener(v -> runTask("安装三件套", this::doInstall));
         bInject.setOnClickListener(v -> runTask("部署 + 注入", this::doInject));
-        bFix.setOnClickListener(v -> runTask("一键修复", this::doFix));
+        bFix.setOnClickListener(v -> showRepairSheet());
         bRoll.setOnClickListener(v -> showCertSheet());
 
-        root.addView(Ui.row(this, dp(8), bPick, bInst, bInject, bFix, bRoll),
-                Ui.lp(dp(44), dp(8)));
+        root.addView(Ui.row(this, dp(6), bPick, bInst, bInject, bFix, bRoll),
+                Ui.lp(dp(50), dp(8)));
 
         setContentView(root);
         applyBusy();
         renderActivity();
-        // 重放上一次探测结果。announce=false：重建界面不该再往日志里写一条
-        // 「状态已刷新」，否则每切一次主题就多一条噪音。
         if (last != null) paint(last, false);
 
-        // edge-to-edge 下状态栏是透明的，图标颜色得自己挑 —— 深色主题用浅图标，
-        // 否则白底黑字反过来，黑底上还是黑字，等于看不见。
         android.view.WindowInsetsController ic = getWindow().getInsetsController();
         if (ic != null) {
             int mask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
@@ -473,124 +462,115 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
         Glyph.Mark mark = new Glyph.Mark(this, th.brand, th.brand2);
-        LinearLayout.LayoutParams mkLp = new LinearLayout.LayoutParams(dp(34), dp(34));
-        mkLp.setMarginEnd(dp(10));
+        LinearLayout.LayoutParams mkLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        mkLp.setMarginEnd(dp(11));
         bar.addView(mark, mkLp);
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
-        // 长名字拆两行：一行放不下「StepX GApps 安装器」，硬塞会把右边的
-        // 主题钮和连接徽标挤扁。上行说平台，下行说装什么。
-        titles.addView(Ui.text(this, "StepX GApps", 18.5f, th.text, true));
+        TextView appTitle = Ui.text(this, "StepX GApps", 18.5f, th.text, true);
+        appTitle.setTypeface(Ui.semiBold());
+        appTitle.setLetterSpacing(-0.02f);
+        appTitle.setIncludeFontPadding(false);
+        titles.addView(appTitle);
 
-        // 版本号右边那颗小符号就是「检查更新」。状态直接长在它身上
-        // （↑ 有新版 / ✓ 已最新 / ! 取不到），不再额外占一个按钮位。
-        // 贴在这一行是因为它回答的正是「我现在跑的是不是最新的」，离版本号近就不用找。
-        // 字号跟着这行 9.5sp 的等宽小字走，只比它大一点点：早先给过 22dp 的实心圆泡，
-        // 比旁边文字高出一大截，成了整屏最抢眼的东西，喧宾夺主。
         LinearLayout verRow = new LinearLayout(this);
         verRow.setOrientation(LinearLayout.HORIZONTAL);
         verRow.setGravity(Gravity.CENTER_VERTICAL);
-        verRow.addView(Ui.label(this, "三件套安装器 · v" + verName()));
 
-        verDot = Ui.text(this, "", 11, th.sub, true);
-        verDot.setGravity(Gravity.CENTER);
-        verDot.setIncludeFontPadding(false);
-        // 触摸区靠内边距撑，平时不画底：符号本身在视觉上就是一行字的一部分
-        verDot.setPadding(dp(6), dp(4), dp(6), dp(4));
+        TextView sub = Ui.text(this, "三件套安装器", 10f, th.sub, false);
+        sub.setIncludeFontPadding(false);
+        verRow.addView(sub);
+
+        TextView verChip = Ui.mono(this, "v" + verName(), 9f, th.sub, true);
+        verChip.setIncludeFontPadding(false);
+        verChip.setPadding(dp(5), dp(1.5f), dp(5), dp(1.5f));
+        verChip.setBackground(Ui.outline(th.well, dp(5), Math.max(1, dp(0.75f)), th.line));
+        LinearLayout.LayoutParams vcp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vcp.setMarginStart(dp(6));
+        verRow.addView(verChip, vcp);
+
+        verDot = new Glyph.UpdateBadge(this);
         verDot.setClickable(true);
         verDot.setFocusable(true);
+        verDot.setBackground(Ui.ripple(Ui.round(0x00000000, dp(11)), dp(11), th.ripple));
         verDot.setOnClickListener(v -> onVerClick());
-        LinearLayout.LayoutParams vdp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vdp.setMarginStart(dp(2));
+        Ui.pressable(verDot);
+        LinearLayout.LayoutParams vdp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        vdp.setMarginStart(dp(4));
         verRow.addView(verDot, vdp);
         paintVer();
 
         LinearLayout.LayoutParams vrlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vrlp.topMargin = dp(3);
+        vrlp.topMargin = dp(4);
         titles.addView(verRow, vrlp);
         bar.addView(titles, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // 主题钮：emoji 走系统的彩色字形，颜色由字体自带，所以 textColor 只是
-        // 给没有彩色字体的机器兜底（那种机器上会退化成单色字形，颜色仍然正确）。
-        TextView mode = Ui.text(this, modeEmoji(), 18, modeTint(), false);
-        mode.setGravity(Gravity.CENTER);
-        mode.setIncludeFontPadding(false);
-        mode.setBackground(Ui.ripple(
-                Ui.outline(th.cardAlt, dp(18), Math.max(1, dp(1)), th.line), th.ripple));
-        mode.setClickable(true);
-        mode.setOnClickListener(v -> cycleTheme());
+        // 矢量主题按钮（0 跟随 / 1 浅色 / 2 深色），彻底替代彩色 emoji
+        android.widget.FrameLayout modeBtn = new android.widget.FrameLayout(this);
+        int mr = dp(18);
+        modeBtn.setBackground(Ui.ripple(
+                Ui.surface(this, th.cardTop, th.cardAlt, 18f, th.line, th.highlight),
+                mr, th.ripple));
+        modeBtn.setElevation(th.dark ? 0 : dp(1));
+        modeBtn.setClickable(true);
+        modeBtn.setFocusable(true);
+        modeBtn.setContentDescription(themeName());
+        modeBtn.setOnClickListener(v -> cycleTheme());
+        Ui.pressable(modeBtn);
+
+        Glyph.ThemeIcon icon = new Glyph.ThemeIcon(this, themeMode(), modeTint());
+        android.widget.FrameLayout.LayoutParams ilp =
+                new android.widget.FrameLayout.LayoutParams(dp(24), dp(24));
+        ilp.gravity = Gravity.CENTER;
+        modeBtn.addView(icon, ilp);
+
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(36), dp(36));
         mlp.setMarginEnd(dp(8));
-        bar.addView(mode, mlp);
+        bar.addView(modeBtn, mlp);
 
-        badge = Ui.text(this, "\u25CF 待检测", 11.5f, th.sub, true);
-        badge.setGravity(Gravity.CENTER);
+        // 连接状态胶囊：自绘发光 LED + 清晰状态词
+        badgeBox = new LinearLayout(this);
+        badgeBox.setOrientation(LinearLayout.HORIZONTAL);
+        badgeBox.setGravity(Gravity.CENTER_VERTICAL);
+        badgeBox.setPadding(dp(10), dp(7), dp(11), dp(7));
+        badgeBox.setClickable(true);
+        badgeBox.setFocusable(true);
+        Ui.pressable(badgeBox);
+
+        badgeDot = new Glyph.Led(this, th.sub);
+        LinearLayout.LayoutParams bdl = new LinearLayout.LayoutParams(dp(10), dp(10));
+        bdl.setMarginEnd(dp(5));
+        badgeBox.addView(badgeDot, bdl);
+
+        badge = Ui.text(this, "待检测", 11.5f, th.sub, true);
+        badge.setIncludeFontPadding(false);
         badge.setSingleLine(true);
-        badge.setPadding(dp(10), dp(6), dp(10), dp(6));
-        badge.setBackground(Ui.round(soft(th.sub), dp(20)));
-        // 徽标本身就是「授权 / 连接状态」的唯一入口：没授权时点它弹授权框，
-        // 已授权时点它等于刷新一次状态。比让用户去别处找按钮直观。
-        badge.setClickable(true);
-        badge.setBackground(Ui.ripple(Ui.round(soft(th.sub), dp(20)), th.ripple));
-        badge.setOnClickListener(v -> {
+        badgeBox.addView(badge);
+
+        badgeBox.setOnClickListener(v -> {
             if (needsGrant()) {
                 if (!askShizuku()) probe();
             } else {
                 probe();
             }
         });
-        bar.addView(badge, new LinearLayout.LayoutParams(
+        paintBadge(th.sub, "待检测");
+        bar.addView(badgeBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return bar;
     }
 
-    /**
-     * 当前主题档位对应的 emoji。
-     *
-     * 用转义而不是直接写字符：源码里放 emoji 会引入代理对，某些编辑器/构建编码下
-     * 会被截断成半个字符（渲染成豆腐块）。U+1F317 = 🌗，U+1F319 = 🌙。
-     */
-    private String modeEmoji() {
-        switch (themeMode()) {
-            case 1:  return "\u2600\uFE0F";             // ☀️ 浅色
-            case 2:  return "\uD83C\uDF19";             // 🌙 深色
-            default: return "\uD83C\uDF17";             // 🌗 跟随
-        }
-    }
-
-    /** 三种模式给三种色，emoji 万一退化成单色字形也还能分辨档位。 */
+    /** 三种主题档位的图标色：太阳琥珀 / 弯月淡紫 / 跟随主色。 */
     private int modeTint() {
         switch (themeMode()) {
-            case 1:  return th.dark ? 0xFFF5B53D : 0xFFB45309;   // 太阳：琥珀
-            case 2:  return th.dark ? 0xFFA78BFA : 0xFF6D28D9;   // 月牙：紫
-            default: return th.brand;                            // 跟随：主色
+            case 1:  return th.dark ? 0xFFF6BE4F : 0xFFD97706;
+            case 2:  return th.dark ? 0xFFB095FF : 0xFF6D28D9;
+            default: return th.brand;
         }
-    }
-
-    /** 一条 2dp 渐隐线，左端带一颗发光节点 —— 代替常见的实心分隔条。 */
-    private View accentLine() {
-        android.widget.FrameLayout box = new android.widget.FrameLayout(this);
-
-        View bar = new View(this);
-        bar.setBackground(new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{th.brand, th.brand2, th.brand & 0x00FFFFFF}));
-        android.widget.FrameLayout.LayoutParams blp = new android.widget.FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(2, dp(2)));
-        blp.gravity = Gravity.CENTER_VERTICAL;
-        blp.rightMargin = dp(28);
-        box.addView(bar, blp);
-
-        View node = new Glyph.Led(this, th.brand);
-        android.widget.FrameLayout.LayoutParams nlp = new android.widget.FrameLayout.LayoutParams(
-                dp(11), dp(11));
-        nlp.gravity = Gravity.CENTER_VERTICAL;
-        box.addView(node, nlp);
-        return box;
     }
 
     private View sectionHead() {
@@ -600,28 +580,31 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
 
         View dot = new Glyph.Led(this, th.brand);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(8), dp(8));
-        dlp.setMarginEnd(dp(7));
+        dlp.setMarginEnd(dp(6));
         r.addView(dot, dlp);
 
         r.addView(Ui.label(this, "STATUS"), new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        statusSummary = Ui.mono(this, "探测中…", 10, th.sub, false);
+        statusSummary = Ui.mono(this, "探测中…", 10, th.sub, true);
+        statusSummary.setIncludeFontPadding(false);
+        statusSummary.setPadding(dp(7), dp(2.5f), dp(7), dp(2.5f));
+        statusSummary.setBackground(Ui.round(Ui.soft(th.sub), dp(6)));
         r.addView(statusSummary, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 手动刷新：探测是只读的，跑着也不影响别的动作，所以不跟着 busy 禁用。
-        // 20dp 的图标 + 4dp 内缩的点击区，是这一行字里能给出的最大热区。
-        refresh = new Glyph.Refresh(this, th.sub, 1.5f);
+        refresh = new Glyph.Refresh(this, th.sub, 5f);
+        int rr = dp(13);
         refresh.setClickable(true);
-        refresh.setBackground(Ui.ripple(Ui.round(0x00000000, dp(10)), th.ripple));
+        refresh.setFocusable(true);
+        refresh.setBackground(Ui.ripple(
+                Ui.surface(this, th.cardTop, th.cardAlt, 13f, th.line, th.highlight),
+                rr, th.ripple));
         refresh.setOnClickListener(v -> probe());
-        // 切主题会重建这一整块，探测可能还在路上；重建后接着转，别让它看起来是静止的
+        Ui.pressable(refresh);
         if (probing) refresh.spinning(true);
-        // 视觉直径收到 17dp：原来 22dp 时它比「12/12 正常」高出快一倍，在这一行里像个纽扣。
-        // 但视图仍给 20dp，多出来的 1.5dp 是内缩留白 —— 图形变小，手指不用跟着变准。
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(20), dp(20));
-        rlp.setMarginStart(dp(4));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(26), dp(26));
+        rlp.setMarginStart(dp(6));
         r.addView(refresh, rlp);
         return r;
     }
@@ -630,27 +613,25 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         cells.clear();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
+        box.setClipChildren(false);
+        box.setClipToPadding(false);
 
-        // 3 列：12 项正好 4 行。每格 144dp 宽，足够放 "v264463035 · 在跑" 这种最长值，
-        // 再窄就得省略号了 —— 状态值被截断比挤一点更糟。
         final int cols = 3;
         for (int i = 0; i < CELLS.length; i += cols) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
             for (int j = 0; j < cols && i + j < CELLS.length; j++) {
                 CellView cv = new CellView(CELLS[i + j]);
                 cells.add(cv);
-                // 十二格全是读数，一格都不可点。
-                // CERT 那格原来能点开修补弹窗 —— 但「状态格可点」这件事本身没提示，
-                // 用户不会去戳一个数字，而且把「被拦截」和「现在修补」混成了同一个动作。
-                // 修补已经并进「修复」按钮的菜单，格子回到只报状态。
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(CELL_H), 1f);
                 if (j > 0) lp.setMarginStart(dp(7));
                 row.addView(cv.root, lp);
             }
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(CELL_H));
-            if (i > 0) rlp.topMargin = dp(8);
+            if (i > 0) rlp.topMargin = dp(7);
             box.addView(row, rlp);
         }
         return box;
@@ -659,77 +640,92 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
     private View activityCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        // 日志卡吸满剩余空间，但给个下限：小屏上不能把按钮挤出去，
-        // 也不能把卡片压到只剩标题栏（那看起来像坏了）。
-        card.setMinimumHeight(dp(96));
-        card.setBackground(Ui.outline(th.card, dp(12), Math.max(1, dp(1)), th.line));
-        card.setPadding(dp(12), dp(8), dp(12), dp(6));
+        card.setMinimumHeight(dp(104));
+        card.setBackground(Ui.cardBg(this, 14f));
+        card.setElevation(th.dark ? 0 : dp(1.5f));
+        card.setPadding(dp(13), dp(9), dp(13), dp(8));
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
+
+        View dot = new Glyph.Led(this, th.brand2);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dlp.setMarginEnd(dp(6));
+        bar.addView(dot, dlp);
+
         bar.addView(Ui.label(this, "ACTIVITY"), new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        // 关于：来源与许可写在用户看得到的地方。它和「诊断」是同一类东西（低频、
-        // 跟主流程无关），所以并排放在卡片标题栏，不占底部那排动作按钮的位置。
-        //
-        // 垂直 padding 只给 3dp、关掉字体上下留白：11.5sp 在 520dpi 上连行高带内边距
-        // 要 21dp 多，塞进 20dp 的行里会被切掉半截笔画（原来的「关于」底部就被切了）。
-        TextView about = Ui.text(this, "关于", 11.5f, th.sub, false);
+        TextView about = Ui.text(this, "关于", 11f, th.sub, true);
         about.setIncludeFontPadding(false);
-        about.setPadding(dp(8), dp(3), dp(6), dp(3));
+        about.setPadding(dp(8), dp(4), dp(8), dp(4));
         about.setClickable(true);
-        about.setBackground(Ui.ripple(Ui.round(0x00000000, dp(6)), th.ripple));
+        about.setBackground(Ui.ripple(Ui.round(0x00000000, dp(7)), dp(7), th.ripple));
         about.setOnClickListener(v -> About.show(this));
         bar.addView(about, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 停止只在有任务时出现。放这一排而不是底部：底部那排会被 busy 整体禁掉，
-        // 而这正是唯一需要它的时刻。
-        bStop = Ui.text(this, "停止等待", 11.5f, th.warn, true);
+        bStop = Ui.text(this, "停止等待", 11f, th.warn, true);
         bStop.setIncludeFontPadding(false);
-        bStop.setPadding(dp(8), dp(3), dp(6), dp(3));
+        bStop.setPadding(dp(8), dp(3.5f), dp(8), dp(3.5f));
         bStop.setClickable(true);
-        bStop.setBackground(Ui.ripple(Ui.round(0x00000000, dp(6)), th.ripple));
+        bStop.setBackground(Ui.ripple(
+                Ui.outline(Ui.soft(th.warn), dp(7), Math.max(1, dp(0.75f)), Ui.alpha(th.warn, 0x66)),
+                dp(7), th.ripple));
         bStop.setOnClickListener(v -> stopWaiting());
         bStop.setVisibility(busy ? View.VISIBLE : View.GONE);
-        bar.addView(bStop, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.setMarginStart(dp(4));
+        bar.addView(bStop, stLp);
 
-        TextView open = Ui.text(this, "诊断 \u203A", 11.5f, th.brand, true);
+        TextView open = Ui.text(this, "诊断 \u203A", 11f, th.brand, true);
         open.setIncludeFontPadding(false);
-        open.setPadding(dp(8), dp(3), dp(2), dp(3));
+        open.setPadding(dp(9), dp(3.5f), dp(8), dp(3.5f));
         open.setClickable(true);
+        open.setBackground(Ui.ripple(Ui.round(Ui.soft(th.brand), dp(7)), dp(7), th.ripple));
         open.setOnClickListener(v -> Diag.show(this, this));
-        bar.addView(open, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams opLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        opLp.setMarginStart(dp(4));
+        bar.addView(open, opLp);
         card.addView(bar, Ui.lp(dp(24), 0));
 
+        View topDiv = Ui.divider(this);
+        LinearLayout.LayoutParams tdLp = (LinearLayout.LayoutParams) topDiv.getLayoutParams();
+        tdLp.topMargin = dp(7);
+        tdLp.bottomMargin = dp(7);
+        card.addView(topDiv, tdLp);
+
         activity = Ui.mono(this, "", 11, th.text, false);
-        activity.setLineSpacing(dp(2), 1f);
-        // 关掉字体上下留白：量高的替身（probeView）也关着它，两边口径必须一致，
-        // 否则量出来的比实际矮，最后一行又被切掉。
+        activity.setLineSpacing(dp(3), 1f);
         activity.setIncludeFontPadding(false);
         activity.setEllipsize(TextUtils.TruncateAt.END);
-        // 高度定下来之后才知道能放几行，所以布局一变就重排一次
         activity.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (b - t != ob - ot) renderActivity();
         });
         card.addView(activity, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // 底栏：日志区空着的时候，这一行让卡片看起来是「留白」而不是「没做完」。
+        View botDiv = Ui.divider(this);
+        LinearLayout.LayoutParams bdLp = (LinearLayout.LayoutParams) botDiv.getLayoutParams();
+        bdLp.topMargin = dp(6);
+        bdLp.bottomMargin = dp(6);
+        card.addView(botDiv, bdLp);
+
         LinearLayout foot = new LinearLayout(this);
         foot.setOrientation(LinearLayout.HORIZONTAL);
         foot.setGravity(Gravity.CENTER_VERTICAL);
-        foot.setPadding(0, dp(2), 0, 0);
 
-        scanAt = Ui.mono(this, "LAST —", 9.5f, th.sub, false);
+        scanAt = Ui.mono(this, "LAST —", 9.5f, th.muted, false);
+        scanAt.setIncludeFontPadding(false);
         foot.addView(scanAt, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        scanSum = Ui.mono(this, "", 9.5f, th.sub, false);
+        scanSum = Ui.mono(this, "", 9f, th.sub, true);
+        scanSum.setIncludeFontPadding(false);
+        scanSum.setPadding(dp(7), dp(2), dp(7), dp(2));
         foot.addView(scanSum, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(foot, Ui.lp(dp(18), 0));
@@ -737,11 +733,8 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
     }
 
     /**
-     * 一个状态格：LED 点 + 大写标签 + 状态词（标签行右侧）+ 版本号 + 底部状态条。
-     *
-     * 版本号和状态词分行放是有原因的：3 列布局下 "v264463035 · 在跑" 这种
-     * 「长数字 + 两个中文字」拼在一起必然被省略号截断（中文字宽是英文的两倍），
-     * 而用户真正要读的是后半段状态。拆开之后两边都不挤。
+     * 精密状态格：发光 LED + 大写标签 + 状态注脚 + 等宽读数 + 语义底线。
+     * 正常态克制静谧（低透明底线），异常态点亮卡片色晕与高亮底条。
      */
     private final class CellView {
         final LinearLayout root;
@@ -753,51 +746,49 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         CellView(String label) {
             root = new LinearLayout(MainActivity.this);
             root.setOrientation(LinearLayout.VERTICAL);
-            root.setPadding(dp(8), dp(4), dp(8), dp(4));
-            root.setBackground(Ui.outline(th.card, dp(8), Math.max(1, dp(1)), th.line));
+            root.setPadding(dp(9), dp(6), dp(9), dp(5));
+            root.setBackground(Ui.cellBg(MainActivity.this, th.sub, false));
+            root.setElevation(th.dark ? 0 : dp(1));
 
             LinearLayout top = new LinearLayout(MainActivity.this);
             top.setOrientation(LinearLayout.HORIZONTAL);
             top.setGravity(Gravity.CENTER_VERTICAL);
 
             dot = new Glyph.Led(MainActivity.this, th.sub);
-            top.addView(dot, new LinearLayout.LayoutParams(dp(12), dp(12)));
+            top.addView(dot, new LinearLayout.LayoutParams(dp(9), dp(9)));
 
             LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            llp.setMarginStart(dp(5));
+            llp.setMarginStart(dp(4));
             TextView lab = Ui.label(MainActivity.this, label);
-            // 9.5sp 在 3 列里会把 "PLAY·PERM" 顶到格边，压到 9 才够
-            lab.setTextSize(9f);
-            // "SHIZUKU" + "已授权" 挤在同一行时会差几个 dp，末尾那个 U 被硬裁成半边
-            // （singleLine 且没设 ellipsize 时是直接裁，不显示省略号）。
-            // 长标签把字距收到 0.02，7 字符就能省出约 5dp；短标签不动，保持原来的呼吸感。
-            if (label.length() >= 7) lab.setLetterSpacing(0.02f);
+            lab.setIncludeFontPadding(false);
+            lab.setTextSize(8.5f);
+            lab.setLetterSpacing(label.length() >= 7 ? 0.01f : 0.06f);
             top.addView(lab, llp);
 
-            note = Ui.mono(MainActivity.this, "", 9f, th.sub, false);
+            note = Ui.mono(MainActivity.this, "", 8.5f, th.sub, true);
+            note.setIncludeFontPadding(false);
             note.setSingleLine(true);
             LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            // 标签本身有 weight=1，可它自己长的时候（SHIZUKU）会把状态词顶到边上，
-            // 两者粘成一个词。留 5dp 是最低的区隔。
-            nlp.setMarginStart(dp(5));
+            nlp.setMarginStart(dp(4));
             top.addView(note, nlp);
             root.addView(top, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            value = Ui.mono(MainActivity.this, "—", 11f, th.text, false);
+            value = Ui.mono(MainActivity.this, "—", 11.5f, th.text, true);
+            value.setIncludeFontPadding(false);
             value.setSingleLine(true);
             value.setEllipsize(TextUtils.TruncateAt.END);
-            value.setPadding(0, dp(2), 0, 0);
+            value.setPadding(0, dp(4), 0, 0);
             root.addView(value, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             strip = new View(MainActivity.this);
             strip.setBackground(Ui.round(th.line, dp(1)));
             LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(2, dp(2)));
-            slp.topMargin = dp(3);
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(2, dp(1.5f)));
+            slp.topMargin = dp(5);
             root.addView(strip, slp);
         }
     }
@@ -812,14 +803,17 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
     private void setCell(int idx, int tone, String text, String note) {
         if (idx < 0 || idx >= cells.size()) return;
         CellView cv = cells.get(idx);
+        boolean alert = (tone == th.warn || tone == th.bad);
+        cv.root.setBackground(Ui.cellBg(this, tone, alert));
         cv.dot.setColor(tone);
         cv.value.setText(text);
-        cv.value.setTextColor(th.text);
+        cv.value.setTextColor(tone == th.bad ? th.bad : th.text);
         cv.note.setText(note == null ? "" : note);
         cv.note.setTextColor(tone);
-        cv.strip.setBackground(Ui.round((tone & 0x00FFFFFF) | 0xCC000000, dp(1)));
+        int stripAlpha = alert ? 0xEE : (tone == th.ok ? (th.dark ? 0x58 : 0x6B) : 0x3A);
+        cv.strip.setBackground(Ui.round(Ui.alpha(tone, stripAlpha), dp(1)));
+        if (healthBar != null) healthBar.setTone(idx, tone);
         if (tone == th.ok) goodCount++;
-        // 诊断里要能把这一屏原样读出来：界面上看到的和导出的是同一份判断
         cellDump[idx] = pad(CELLS[idx], 9) + pad(text, 13)
                 + pad(note == null ? "" : note, 8) + toneWord(tone);
     }
@@ -831,29 +825,38 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         return "-";
     }
 
+    private void paintBadge(int tone, String text) {
+        if (badge == null || badgeBox == null) return;
+        badge.setText(text);
+        badge.setTextColor(tone);
+        if (badgeDot != null) badgeDot.setColor(tone);
+        int r = dp(20);
+        badgeBox.setBackground(Ui.ripple(
+                Ui.outline(Ui.soft(tone), r, Math.max(1, dp(0.9f)),
+                        Ui.alpha(tone, th.dark ? 0x52 : 0x3A)),
+                r, th.ripple));
+    }
+
     private void refreshBadge() {
         if (badge == null) return;
         String text;
         int tone;
         try {
             if (!Shizuku.pingBinder()) {
-                text = "\u25CF 未连接";
+                text = "未连接";
                 tone = th.bad;
             } else if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                text = "\u25CF 待授权";
+                text = "待授权";
                 tone = th.warn;
             } else {
-                text = "\u25CF 已连接";
+                text = "已连接";
                 tone = th.ok;
             }
         } catch (Throwable t) {
-            text = "\u25CF 不可用";
+            text = "不可用";
             tone = th.bad;
         }
-        badge.setText(text);
-        badge.setTextColor(tone);
-        // 底色带 ripple：徽标可点（授权 / 刷新），没有按压反馈就像个纯装饰标签
-        badge.setBackground(Ui.ripple(Ui.round(soft(tone), dp(20)), th.ripple));
+        paintBadge(tone, text);
     }
 
     /** Shizuku 在跑、但本应用还没被授权。 */
@@ -927,8 +930,13 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         // 直接 setText 会抛 CalledFromWrongThreadException，而且异常会打断方法，
         // probing 卡在 true，之后所有探测都被这一句拦掉（实测踩过）。
         runOnUiThread(() -> {
-            if (statusSummary != null) statusSummary.setText("探测中…");
+            if (statusSummary != null) {
+                statusSummary.setText("探测中…");
+                statusSummary.setTextColor(th.sub);
+                statusSummary.setBackground(Ui.round(Ui.soft(th.sub), dp(6)));
+            }
             if (refresh != null) refresh.spinning(true);
+            if (healthBar != null) healthBar.scanning(true);
         });
 
         new Thread(() -> {
@@ -950,6 +958,7 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
             runOnUiThread(() -> {
                 probing = false;
                 if (refresh != null) refresh.spinning(false);
+                if (healthBar != null) healthBar.scanning(false);
                 last = p;
                 paint(p, true);
                 // 进页面发现「Shizuku 在跑但本应用没被授权」，主动弹一次授权框。
@@ -1017,14 +1026,16 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
                     : !binder ? "Shizuku 未运行"
                     : !granted ? "Shizuku 待授权"
                     : "无 shell";
+            int sumTone = (p.err == null && binder && !granted) ? th.warn : th.bad;
             if (statusSummary != null) {
                 statusSummary.setText(why);
-                statusSummary.setTextColor(p.err == null && binder && !granted
-                        ? th.warn : th.bad);
+                statusSummary.setTextColor(sumTone);
+                statusSummary.setBackground(Ui.round(Ui.soft(sumTone), dp(6)));
             }
             if (scanSum != null) {
                 scanSum.setText(!binder ? "NO SHIZUKU" : !granted ? "NEED GRANT" : "NO SHELL");
                 scanSum.setTextColor(th.bad);
+                scanSum.setBackground(Ui.round(Ui.soft(th.bad), dp(5)));
             }
             if (announce) {
                 if (p.err != null) line("状态探测异常 · " + p.err, BAD);
@@ -1090,18 +1101,23 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         // 这里只负责把它显示出来，不另做一套。
         int verdict = SelfHeal.verdict(st);
         if (statusSummary != null) {
+            int stTone;
             if (verdict == SelfHeal.V_OK) {
+                stTone = goodCount == total ? th.ok : th.warn;
                 statusSummary.setText(goodCount + "/" + total + " 正常");
-                statusSummary.setTextColor(goodCount == total ? th.ok : th.warn);
             } else {
+                stTone = verdict == SelfHeal.V_INJECT ? th.bad : th.warn;
                 statusSummary.setText(goodCount + "/" + total + " "
                         + SelfHeal.verdictWord(verdict));
-                statusSummary.setTextColor(verdict == SelfHeal.V_INJECT ? th.bad : th.warn);
             }
+            statusSummary.setTextColor(stTone);
+            statusSummary.setBackground(Ui.round(Ui.soft(stTone), dp(6)));
         }
         if (scanSum != null) {
+            int ssTone = goodCount == total ? th.ok : th.warn;
             scanSum.setText(goodCount == total ? "ALL OK" : (total - goodCount) + " FAIL");
-            scanSum.setTextColor(goodCount == total ? th.ok : th.warn);
+            scanSum.setTextColor(ssTone);
+            scanSum.setBackground(Ui.round(Ui.soft(ssTone), dp(5)));
         }
 
         // 网关不通时上面那套计数会显得「只差一格」—— 实际是整条提权通道没了：
@@ -1111,22 +1127,22 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
             if (statusSummary != null) {
                 statusSummary.setText("网关不通 · 只能装包");
                 statusSummary.setTextColor(th.bad);
+                statusSummary.setBackground(Ui.round(Ui.soft(th.bad), dp(6)));
             }
             if (scanSum != null) {
                 scanSum.setText("NO GATEWAY");
                 scanSum.setTextColor(th.bad);
+                scanSum.setBackground(Ui.round(Ui.soft(th.bad), dp(5)));
             }
         }
 
-        // 主按钮跟着面板走。三件套被 StepOS 禁掉时，用户要的是「把这三个恢复回来」，
-        // 不是从头跑一遍自检 → 取包 → 装包 → 部署 —— 那条路最后也是走到阶段 D，
-        // 只是多花几十秒，还容易在半路停下问要不要下载。
-        // 网关不通时保持原样：恢复必须重注入，提权通道没通改了也做不到。
         boolean off = SelfHeal.anyOff(st);
+        boolean prevRecover = flowRecover;
         flowRecover = off && !gwDown;
         if (bFlow != null) {
             String want = flowRecover ? "恢复三件套" : "一键全流程";
             if (!want.contentEquals(bFlow.getText())) bFlow.setText(want);
+            if (prevRecover != flowRecover) Ui.stylePrimaryTone(this, bFlow, flowRecover);
         }
 
         // 十二项体检全文只进诊断，不占活动区；同样只在真探测时写一次
@@ -1179,31 +1195,28 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
      */
     private void paintVer() {
         if (verDot == null) return;
-        String sym;
+        int st;
         int fg;
         String desc;
         switch (verState) {
             case V_CHECKING:
-                sym = "\u2026"; fg = th.sub; desc = "正在检查新版本";
+                st = Glyph.UpdateBadge.CHECKING; fg = th.sub; desc = "检查更新中";
                 break;
             case V_FAIL:
-                sym = "!"; fg = th.bad; desc = "取不到最新版本，点一下重试";
+                st = Glyph.UpdateBadge.FAIL; fg = th.bad; desc = "检查失败，点击重试";
                 break;
             case V_LATEST:
-                sym = "\u2713"; fg = th.ok; desc = "已是最新版本";
+                st = Glyph.UpdateBadge.LATEST; fg = th.ok; desc = "已是最新版本";
                 break;
             case V_NEW:
-                // 有新版是唯一需要用户动手的状态，用主色标出来
-                sym = "\u2191"; fg = th.brand;
-                desc = "有新版本 " + (verInfo == null ? "" : verInfo.tag) + "，点一下下载安装";
+                st = Glyph.UpdateBadge.NEW; fg = th.brand;
+                desc = "有新版本 " + (verInfo == null ? "" : verInfo.tag);
                 break;
             default:
-                sym = "\u21BB"; fg = th.sub; desc = "检查新版本";
+                st = Glyph.UpdateBadge.IDLE; fg = th.sub; desc = "检查更新";
                 break;
         }
-        verDot.setText(sym);
-        verDot.setTextColor(fg);
-        verDot.setBackground(Ui.rippleFlat(th.ripple));
+        verDot.setState(st, fg);
         verDot.setContentDescription(desc);
     }
 
@@ -1496,11 +1509,9 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         probe.setTypeface(activity.getTypeface());
         probe.setTextScaleX(activity.getTextScaleX());
         probe.setLetterSpacing(activity.getLetterSpacing());
-        probe.setLineSpacing(dp(2), 1f);
+        probe.setLineSpacing(dp(3), 1f);
         probe.setIncludeFontPadding(false);
         probe.setPadding(0, 0, 0, 0);
-        // 不挂到界面上的 TextView 没有 LayoutParams，setText 里 checkForRelayout()
-        // 会直接 NPE（读 LayoutParams.width）。给一份占位的就行 —— 反正我们只读高度。
         probe.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return probe;
@@ -1511,12 +1522,15 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         SpannableStringBuilder sb = new SpannableStringBuilder();
         for (int i = Math.max(0, from); i < cand.size(); i++) {
             Line l = cand.get(i);
-            // 行间用分隔符，末尾不留 —— 结尾那个 '\n' 会多排出一个空行，
-            // 白占一行的位置，还容易把最后一行顶出去。
             if (sb.length() > 0) sb.append('\n');
             int st = sb.length();
-            sb.append(l.hm).append(' ').append(clip(l.text));
-            sb.setSpan(new ForegroundColorSpan(th.tone(l.level)), st, sb.length(),
+            sb.append(l.hm).append("  ");
+            int msgStart = sb.length();
+            sb.append(clip(l.text));
+            sb.setSpan(new ForegroundColorSpan(th.muted), st, msgStart,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            int bodyColor = l.level == INFO ? th.sub : th.tone(l.level);
+            sb.setSpan(new ForegroundColorSpan(bodyColor), msgStart, sb.length(),
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return sb;
@@ -2129,58 +2143,267 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
     }
 
     /**
-     * 「认证」按钮：Play 认证拦截的两个动作。
+     * 三件套完全卸载重装。
      *
-     * 打补丁和回滚是一件事的两头，放在同一个入口里：
-     *   - 补丁清空 Play 本地的拦截清单（搜索/详情/结账那个整页提示）；
-     *   - 回滚把补丁改过的 cache 与 phenotype.db 恢复成打补丁之前。
+     * 和「一键全流程」的分工：那个是「装 + 部署 + 注入」，包在机器上时它是幂等的，
+     * 装不上的那份（签名身份对不上）它只能报错。这里是唯一能把包记录里的签名
+     * 一起清掉、让原版 APK 重新装回去的路 —— 实测 GSF 就是这样：/data/app 里的
+     * 文件自己都装不回去，因为 PMS 记的签名和文件里不是一套。
      *
-     * 原来补丁入口藏在 CERT 状态格里 —— 状态格看起来不可点，没人会去戳一个数字，
-     * 而且「被拦截」和「现在修补」被混成了同一个动作。分开之后：
-     * CERT 只报状态，动作都在这儿。
+     * 顺序不能反：先备份、后卸载。备份没成功就往下走，等于把机器上唯一一份删了。
+     */
+    private void doReinstall() throws Exception {
+        Shell sh = needShell();
+        if (sh == null) return;
+
+        final String[] pkgs = {SelfHeal.PLAY, SelfHeal.GMS, SelfHeal.GSF};
+        final String[] names = {"Play 商店", "Google 服务", "服务框架"};
+        final String dir = "/data/local/tmp/stepx-reinstall";
+
+        lastBad = null;
+
+        // ── 阶段 1：三份包必须都在，缺一个直接停 ──
+        phase("检查现状");
+        sh.exec("rm -rf " + dir, 60);
+        sh.exec("mkdir -p " + dir, 20);
+
+        List<List<String>> paths = new ArrayList<>();
+        for (int i = 0; i < pkgs.length; i++) {
+            List<String> p = SelfHeal.pmPaths(sh, pkgs[i]);
+            if (p.isEmpty()) {
+                line(names[i] + " 没有 pm path —— 机器上本来就缺这个包 · 先走「安装」把包放进来", BAD);
+                return;
+            }
+            paths.add(p);
+            line("  " + names[i] + " · " + p.size() + " 个 APK", INFO);
+        }
+
+        // ── 阶段 2：备份。没成功就绝不卸载 ──
+        phase("备份 APK");
+        long tb = System.currentTimeMillis();
+        for (int i = 0; i < pkgs.length; i++) {
+            String d = dir + "/" + pkgs[i];
+            sh.exec("mkdir -p " + d, 20);
+            StringBuilder cp = new StringBuilder("cp");
+            for (String s : paths.get(i)) cp.append(' ').append(s);
+            cp.append(' ').append(d).append('/');
+            Shell.Exec e = sh.exec(cp.toString(), 300);
+            if (!e.ok()) {
+                line("  拷贝 " + names[i] + " 失败：" + e.describe() + " · 已中止，什么都没卸载", BAD);
+                return;
+            }
+            int want = paths.get(i).size();
+            int got = 0;
+            try {
+                got = Integer.parseInt(sh.exec("ls " + d + "/*.apk 2>/dev/null | wc -l", 30)
+                        .stdout().trim());
+            } catch (NumberFormatException ignored) {
+                // 数不出来就按 0 算，宁可停在这里也不卸载
+            }
+            if (got != want) {
+                line("  " + names[i] + " 只备份到 " + got + "/" + want + " 个 · 已中止，什么都没卸载", BAD);
+                return;
+            }
+            long kb = 0;
+            try {
+                kb = Long.parseLong(sh.exec("du -sk " + d + " 2>/dev/null | cut -f1", 30)
+                        .stdout().trim());
+            } catch (NumberFormatException ignored) {
+                // 体积只是给个参照，读不到不影响流程
+            }
+            line("  " + names[i] + " 已备份 · " + got + " 个 · " + Installer.mb(kb * 1024), OK);
+        }
+        say("备份", tb, "完成 · " + dir, OK);
+
+        // ── 阶段 3：卸载。倒序：先 Play，再 GMS，最后 GSF ──
+        phase("卸载");
+        long tu = System.currentTimeMillis();
+        int downFail = 0;
+        for (int i = 0; i < pkgs.length; i++) {
+            sh.exec("am force-stop " + pkgs[i], 40);
+            Shell.Exec e = sh.exec("pm uninstall " + pkgs[i], 180);
+            String tail = e.tail();
+            boolean done = tail.contains("Success");
+            if (!done) downFail++;
+            line("  " + names[i] + " → " + (tail.isEmpty() ? e.describe() : tail), done ? OK : BAD);
+            // 卸载会把 USB 安装白名单键重置成询问态，不改成立即放行，装回去时会被 USER_RESTRICTED 拦住
+            sh.exec("settings put secure usb_install_item_" + pkgs[i] + " 'stepx:1'", 30);
+        }
+        say("卸载", tu, downFail == 0 ? "完成" : (downFail + " 个没卸掉"), downFail == 0 ? OK : WARN);
+
+        // ── 阶段 4：按 GSF → GMS → Play 装回去 ──
+        phase("重装");
+        long ti = System.currentTimeMillis();
+        int upFail = 0;
+        for (int k = pkgs.length - 1; k >= 0; k--) {
+            String d = dir + "/" + pkgs[k];
+            line("  安装 " + names[k] + " ...", INFO);
+            Shell.Exec e = sh.exec("pm install -r -t " + d + "/*.apk", 900);
+            String tail = e.tail();
+            boolean done = e.text().contains("Success");
+            if (!done) upFail++;
+            line("  " + names[k] + " → " + (tail.isEmpty() ? e.describe() : tail), done ? OK : BAD);
+        }
+        say("重装", ti, upFail == 0 ? "完成" : (upFail + " 个没装上"), upFail == 0 ? OK : BAD);
+
+        // ── 阶段 5：核对 ──
+        phase("核对");
+        StringBuilder miss = new StringBuilder();
+        for (int i = 0; i < pkgs.length; i++) {
+            List<String> now = SelfHeal.pmPaths(sh, pkgs[i]);
+            if (now.isEmpty()) {
+                if (miss.length() > 0) miss.append('、');
+                miss.append(names[i]);
+            }
+            line("  " + names[i] + " → " + (now.isEmpty() ? "仍缺失" : now.size() + " 个 APK 就位"),
+                    now.isEmpty() ? BAD : OK);
+        }
+
+        if (miss.length() > 0) {
+            line("缺 " + miss + " · 备份在 " + dir + "，可直接重试；注入先不跑", BAD);
+            probe();
+            return;
+        }
+
+        // 三个包都是 data app，装回来只是文件就位；拿不到系统身份要靠注入
+        line("包都装回来了 · 接着重跑注入（不注入的话这三个包等于没装）", INFO);
+        doInject();
+    }
+
+    /**
+     * 「修复」入口：两档力度。
+     *
+     * 以前这个按钮只做轻修复，重的那档（连签名记录一起清掉）没有入口，
+     * 只能靠电脑跑命令。GSF 装不回去恰恰只有重的那档能解，所以放进同一个弹窗里让人选。
+     */
+    private void showRepairSheet() {
+        Sheet s = new Sheet("修复", "REPAIR / RECOVERY");
+
+        TextView lead = Ui.text(this, "按问题程度选择：日常异常优先轻修复。", 12, th.sub, false);
+        lead.setLineSpacing(dp(3), 1f);
+        lead.setPadding(0, dp(2), 0, dp(12));
+        s.card.addView(lead);
+
+        View light = actionRow(Glyph.Action.REPAIR, th.brand, "一键修复",
+                "恢复禁用包、补权限与 appops · 不丢数据",
+                true, () -> {
+                    s.dlg.dismiss();
+                    runTask("一键修复", this::doFix);
+                });
+        View heavy = actionRow(Glyph.Action.REINSTALL, th.bad, "完全卸载重装",
+                "卸载并重装三件套 + 重注入 · 清数据，需重登账号",
+                false, () -> {
+                    s.dlg.dismiss();
+                    confirmReinstall();
+                });
+
+        s.card.addView(light, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+        s.card.addView(heavy, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(8)));
+
+        View cancel = Ui.button(this, "关闭", Ui.GHOST);
+        cancel.setOnClickListener(v -> s.dlg.dismiss());
+        s.card.addView(Ui.row(this, dp(8), cancel), Ui.lp(dp(46), dp(14)));
+        s.show();
+    }
+
+    /**
+     * 「完全卸载重装」的二次确认。
+     */
+    private void confirmReinstall() {
+        Sheet s = new Sheet("确认完全卸载重装？", "DESTRUCTIVE ACTION");
+
+        TextView lead = Ui.text(this, "流程：备份 APK → 卸载三件套 → 装回 → 重注入。",
+                12, th.sub, false);
+        lead.setLineSpacing(dp(3), 1f);
+        lead.setPadding(0, dp(2), 0, dp(10));
+        s.card.addView(lead);
+
+        LinearLayout warnBox = new LinearLayout(this);
+        warnBox.setOrientation(LinearLayout.VERTICAL);
+        warnBox.setPadding(dp(12), dp(10), dp(12), dp(6));
+        warnBox.setBackground(Ui.outline(Ui.soft(th.warn), dp(12),
+                Math.max(1, dp(0.9f)), Ui.alpha(th.warn, 0x55)));
+        String[] costs = {
+                "清空三件套数据，需重新登录 Google 账号",
+                "中途失败需再次执行装回",
+                "约 5–10 分钟，期间可能需点系统安装确认",
+        };
+        for (String c : costs) {
+            TextView t = Ui.text(this, "· " + c, 11.5f, th.warn, false);
+            t.setLineSpacing(dp(2.5f), 1f);
+            t.setPadding(0, 0, 0, dp(5));
+            warnBox.addView(t);
+        }
+        s.card.addView(warnBox, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+
+        TextView tail = Ui.text(this, "仅用于签名冲突、常规修复无效时。", 11, th.sub, false);
+        tail.setPadding(0, dp(10), 0, 0);
+        s.card.addView(tail);
+
+        View cancel = Ui.button(this, "取消", Ui.GHOST);
+        cancel.setOnClickListener(v -> s.dlg.dismiss());
+        View go = Ui.button(this, "确认重装", Ui.DANGER);
+        go.setOnClickListener(v -> {
+            s.dlg.dismiss();
+            runTask("完全重装", this::doReinstall);
+        });
+        s.card.addView(Ui.row(this, dp(8), cancel, go), Ui.lp(dp(46), dp(16)));
+        s.show();
+    }
+
+    /**
+     * 「认证」按钮：Play 认证相关的三个动作。
      */
     private void showCertSheet() {
-        Sheet s = new Sheet();
-        s.card.addView(Ui.text(this, "认证拦截", 17, th.text, true));
+        Sheet s = new Sheet("认证拦截", "COMPLIANCE / CACHE");
 
         SelfHeal.Status st = last == null ? null : last.st;
         boolean blocked = st != null && !st.cert.isEmpty();
 
         TextView lead = Ui.text(this, blocked
-                        ? "现在被拦着。补丁会清空 Play 本地那份「未认证设备要拦哪些页面」的清单。"
-                        : "设备没过 Google 保护机制认证时，Play 会用本地清单把整页挡住。"
-                        + "现在没被拦，通常不需要补。",
+                        ? "当前触发了 Play 本地认证拦截页。"
+                        : "当前未触发本地拦截页，无需修补。",
                 12, th.sub, false);
         lead.setLineSpacing(dp(3), 1f);
-        lead.setPadding(0, dp(6), 0, dp(12));
+        lead.setPadding(0, dp(2), 0, dp(12));
         s.card.addView(lead);
 
-        // 修补和回滚都要经容器里的网关跑（Play 的进程身份只有它能给）。
-        // 网关不通时先说明白，别让人点下去才看见「网关无响应」。
         boolean gwDead = last != null && Boolean.FALSE.equals(last.gw);
         if (gwDead) {
-            TextView warn = Ui.text(this, "网关不通：修补与回滚都要经容器执行，现在点下去只会报错。"
-                    + "先把 StepOS 的智能体环境恢复起来。", 11.5f, th.bad, false);
-            warn.setLineSpacing(dp(2), 1f);
-            warn.setPadding(0, 0, 0, dp(10));
-            s.card.addView(warn);
+            TextView warn = Ui.text(this, "网关不通：修补与回滚不可用（刷新缓存仍可用）。",
+                    11.5f, th.bad, false);
+            warn.setPadding(dp(11), dp(8), dp(11), dp(8));
+            warn.setBackground(Ui.outline(Ui.soft(th.bad), dp(10),
+                    Math.max(1, dp(0.9f)), Ui.alpha(th.bad, 0x55)));
+            LinearLayout.LayoutParams wlp = Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+            wlp.bottomMargin = dp(10);
+            s.card.addView(warn, wlp);
         }
 
-        View cert = actionRow(blocked ? "修补认证拦截 · 正被拦" : "修补认证拦截",
-                "会停掉 Play 并重启一次容器，约 40 秒 · 只关本地拦截页，搜索、Play Pass、"
-                        + "结账仍是服务端判定",
+        View cert = actionRow(Glyph.Action.PATCH, th.brand,
+                blocked ? "修补认证拦截 · 正被拦" : "修补认证拦截",
+                "清空 Play 本地拦截清单，重启容器约 40 秒 · 不改服务端认证",
                 blocked, () -> {
                     s.dlg.dismiss();
                     doCertFix(false);
                 });
-        View back = actionRow("回滚到打补丁之前",
-                "把 cache 与 phenotype.db 恢复原样 · 拦截页会回来；没打过补丁时会提示没有可回滚的记录",
+        View refresh = actionRow(Glyph.Action.REFRESH, th.ok,
+                "刷新缓存与 Checkin",
+                "清缓存、重启 GMS/Play 并触发 Checkin，约 15 秒 · 不掉账号与补丁",
+                false, () -> {
+                    s.dlg.dismiss();
+                    doCertRefresh();
+                });
+        View back = actionRow(Glyph.Action.ROLLBACK, th.warn,
+                "回滚到打补丁之前",
+                "还原 cache 与 phenotype.db 到补丁前",
                 false, () -> {
                     s.dlg.dismiss();
                     doCertFix(true);
                 });
 
         s.card.addView(cert, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+        s.card.addView(refresh, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(8)));
         s.card.addView(back, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(8)));
 
         View cancel = Ui.button(this, "关闭", Ui.GHOST);
@@ -2190,24 +2413,56 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
     }
 
     /**
-     * 弹窗里的一个可选动作：标题 + 一行说明，整块可点。
-     *
-     * @param primary 当前更推荐的那一项，描边和标题走品牌色
+     * 弹窗动作卡片：左侧语义徽章图标 + 标题与说明 + 右侧精简箭头。
      */
-    private View actionRow(String title, String desc, boolean primary, Runnable go) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(14), dp(11), dp(14), dp(11));
-        box.setBackground(Ui.ripple(Ui.outline(primary ? soft(th.brand) : th.cardAlt,
-                dp(10), Math.max(1, dp(1)), primary ? th.brand : th.line), th.ripple));
-        box.setClickable(true);
-        box.addView(Ui.text(this, title, 14, primary ? th.brand : th.text, true));
+    private View actionRow(Glyph.Action iconKind, int accent, String title, String desc,
+                           boolean primary, Runnable go) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(12), dp(11), dp(12), dp(11));
+        int r = dp(13);
+        android.graphics.drawable.Drawable bg = primary
+                ? Ui.surface(this, Ui.blend(th.cardTop, accent, th.dark ? 0.16f : 0.08f),
+                        Ui.blend(th.card, accent, th.dark ? 0.10f : 0.04f),
+                        13f, Ui.alpha(accent, th.dark ? 0x88 : 0x66), Ui.alpha(accent, 0x44))
+                : Ui.surface(this, th.cardTop, th.cardAlt, 13f, th.line, th.highlight);
+        row.setBackground(Ui.ripple(bg, r, th.ripple));
+        row.setClickable(true);
+        row.setFocusable(true);
+        Ui.pressable(row);
+
+        android.widget.FrameLayout badgeIcon = new android.widget.FrameLayout(this);
+        badgeIcon.setBackground(Ui.outline(Ui.soft(accent), dp(10),
+                Math.max(1, dp(0.8f)), Ui.alpha(accent, th.dark ? 0x48 : 0x30)));
+        Glyph.ActionIcon ic = new Glyph.ActionIcon(this, iconKind, accent);
+        android.widget.FrameLayout.LayoutParams icLp =
+                new android.widget.FrameLayout.LayoutParams(dp(18), dp(18));
+        icLp.gravity = Gravity.CENTER;
+        badgeIcon.addView(ic, icLp);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        bLp.setMarginEnd(dp(11));
+        row.addView(badgeIcon, bLp);
+
+        LinearLayout mid = new LinearLayout(this);
+        mid.setOrientation(LinearLayout.VERTICAL);
+        TextView ttl = Ui.text(this, title, 13.5f, primary ? accent : th.text, true);
+        ttl.setTypeface(Ui.semiBold());
+        mid.addView(ttl);
         TextView d = Ui.text(this, desc, 11, th.sub, false);
-        d.setLineSpacing(dp(2), 1f);
-        d.setPadding(0, dp(4), 0, 0);
-        box.addView(d);
-        box.setOnClickListener(v -> go.run());
-        return box;
+        d.setLineSpacing(dp(2.5f), 1f);
+        d.setPadding(0, dp(3), 0, 0);
+        mid.addView(d);
+        row.addView(mid, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Glyph.Chevron chev = new Glyph.Chevron(this, primary ? accent : th.muted);
+        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+        cLp.setMarginStart(dp(6));
+        row.addView(chev, cLp);
+
+        row.setOnClickListener(v -> go.run());
+        return row;
     }
 
     /** @param rollback true = 回滚上次补丁，false = 打补丁 */
@@ -2233,6 +2488,20 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
                 }
             }
             say(what, t, ok ? "完成" : "没完成", ok ? OK : BAD);
+            probe();
+        });
+    }
+
+    /** 轻量刷新：纯走 shell，不依赖容器网关，不碰账号/权限/认证补丁。 */
+    private void doCertRefresh() {
+        runTask("刷新缓存与 Checkin", () -> {
+            Shell sh = needShell();
+            if (sh == null) return;
+            lastBad = null;
+            long t = System.currentTimeMillis();
+            phase("刷新中");
+            boolean ok = CertFix.refresh(sh, loud);
+            say("刷新缓存与 Checkin", t, ok ? "完成" : "没完成", ok ? OK : BAD);
             probe();
         });
     }
@@ -2595,21 +2864,50 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         final android.app.Dialog dlg;
         final LinearLayout card;
 
-        Sheet() {
+        Sheet(String title, String subtitle) {
             dlg = new android.app.Dialog(MainActivity.this);
             dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
 
             android.widget.FrameLayout shell = new android.widget.FrameLayout(MainActivity.this);
-            shell.setPadding(dp(18), dp(18), dp(18), dp(18));
+            shell.setPadding(dp(16), dp(18), dp(16), dp(18));
+            shell.setClipChildren(false);
+            shell.setClipToPadding(false);
 
             card = new LinearLayout(MainActivity.this);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(18), dp(18), dp(18), dp(16));
-            card.setBackground(Ui.round(th.card, dp(18)));
+            card.setPadding(dp(18), dp(16), dp(18), dp(16));
+            card.setBackground(Ui.modalBg(MainActivity.this, 22f));
+            card.setElevation(dp(12));
+
+            // 统一顶部标题栏 + 圆形关闭按钮
+            LinearLayout head = new LinearLayout(MainActivity.this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout titles = new LinearLayout(MainActivity.this);
+            titles.setOrientation(LinearLayout.VERTICAL);
+            TextView ttl = Ui.text(MainActivity.this, title, 17, th.text, true);
+            ttl.setTypeface(Ui.semiBold());
+            titles.addView(ttl);
+            if (subtitle != null && !subtitle.isEmpty()) {
+                TextView sub = Ui.label(MainActivity.this, subtitle);
+                sub.setPadding(0, dp(3), 0, 0);
+                titles.addView(sub);
+            }
+            head.addView(titles, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            View close = Ui.closeButton(MainActivity.this, dlg::dismiss);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(32), dp(32));
+            clp.setMarginStart(dp(8));
+            head.addView(close, clp);
+            LinearLayout.LayoutParams hlp = Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+            hlp.bottomMargin = dp(8);
+            card.addView(head, hlp);
 
             android.widget.ScrollView scroll = new SheetScroll(MainActivity.this,
                     (int) (getResources().getDisplayMetrics().heightPixels * 0.86f));
             scroll.setVerticalScrollBarEnabled(false);
+            scroll.setClipChildren(false);
+            scroll.setClipToPadding(false);
             scroll.addView(card, new android.widget.FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             shell.addView(scroll, new android.widget.FrameLayout.LayoutParams(
@@ -2619,65 +2917,43 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
 
         void show() {
             android.view.Window w = dlg.getWindow();
-            if (w != null) {
-                w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
-                        android.graphics.Color.TRANSPARENT));
-                android.view.WindowManager.LayoutParams lp = w.getAttributes();
-                lp.dimAmount = 0.5f;
-                w.setAttributes(lp);
-                w.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            }
+            Ui.styleDialogWindow(w);
             dlg.show();
             if (w != null) {
                 w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
             }
+            Ui.animateEnter(card);
         }
     }
 
     /**
      * 选包前的硬提醒：三件套必须一次选齐。
-     *
-     * 这件事只靠选完之后的日志说是不够的 —— 那时候用户已经在选择器里点过「打开」，
-     * 得退回来重选一遍。打开选择器之前先说，成本最低。
-     *
-     * @param cancel 取消时要收回的东西（全流程那条路上要清 flowArmed），可为 null
      */
     private void showPickTip(Runnable go, Runnable cancel) {
-        Sheet s = new Sheet();
+        Sheet s = new Sheet("三件套从哪来", "PACKAGES / SOURCE");
 
-        // 两个入口共用同一个弹窗，是因为用户真正要理解的那件事是一样的：
-        // 三个包必须成套，缺哪个都装不出能用的 Play。
         Trio.Spec sp = Trio.spec(this);
 
-        s.card.addView(Ui.text(this, "三件套从哪来", 17, th.text, true));
-        TextView lead = Ui.text(this,
-                "在线获取只下用得上的三段；也可以点条目自己去下载页拿，回来再选包。",
+        TextView lead = Ui.text(this, "推荐直接在线获取，或手动下载后本地选包。",
                 12, th.sub, false);
         lead.setLineSpacing(dp(3), 1f);
-        lead.setPadding(0, dp(6), 0, dp(12));
+        lead.setPadding(0, dp(2), 0, dp(12));
         s.card.addView(lead);
 
-        // 这四行就是原来「下载源」窗口的全部内容：验证过的版本号 + 各自的下载页。
-        // 并到这儿是因为它和「在线获取」本来就是同一个决定 —— 想自己下的人，
-        // 和点「在线获取」的人，卡在同一个问题上：拿哪三个版本。
         s.card.addView(linkRow("1", "Google Services Framework",
-                "16-15304122", URL_GSF, s.dlg), Ui.lp(dp(48), 0));
+                "16-15304122", URL_GSF, s.dlg), Ui.lp(dp(50), 0));
         s.card.addView(linkRow("2", "Google Play services",
-                "26.44.63 · 260400", URL_GMS, s.dlg), Ui.lp(dp(48), dp(6)));
+                "26.44.63 · 260400", URL_GMS, s.dlg), Ui.lp(dp(50), dp(6)));
         s.card.addView(linkRow("3", "Google Play Store",
-                "54.1.11 · 34-0 PR", URL_VENDING, s.dlg), Ui.lp(dp(48), dp(6)));
+                "54.1.11 · 34-0 PR", URL_VENDING, s.dlg), Ui.lp(dp(50), dp(6)));
         s.card.addView(linkRow("M", "MindTheGapps 16.0.0 arm64",
-                "整套 · 与「在线获取」同源", URL_MTG, s.dlg), Ui.lp(dp(48), dp(6)));
+                "整套 · 在线获取同源", URL_MTG, s.dlg), Ui.lp(dp(50), dp(6)));
 
-        // 下载源：以前是点「在线获取」之后再弹一层问走哪条路，现在摊在这儿。
-        // 少一个窗口，也少了「选完才发现还有一步」。
-        s.card.addView(Ui.text(this, "下载源", 10, th.sub, true), Ui.lp(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(14)));
+        TextView srcLabel = Ui.label(this, "DOWNLOAD CHANNEL");
+        s.card.addView(srcLabel, Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT, dp(14)));
 
         final TextView[] chips = {chip("直连 GitHub"), chip("gh-proxy 加速")};
-        // 点击只改选择，重画统一走 paintChips —— 少了这一步，胶囊会一直是
-        // 打开弹窗时那一副样子（点下去像没反应）。
         chips[0].setOnClickListener(v -> {
             dlProxy = false;
             paintChips(chips);
@@ -2686,28 +2962,27 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
             dlProxy = true;
             paintChips(chips);
         });
+        // 凹槽分段控制器（macOS / iOS Segmented Control 质感）
         LinearLayout src = new LinearLayout(this);
         src.setOrientation(LinearLayout.HORIZONTAL);
+        src.setPadding(dp(3), dp(3), dp(3), dp(3));
+        src.setBackground(Ui.outline(th.well, dp(12), Math.max(1, dp(0.9f)), th.line));
         for (int i = 0; i < chips.length; i++) {
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-            if (i > 0) clp.setMarginStart(dp(8));
+            if (i > 0) clp.setMarginStart(dp(3));
             src.addView(chips[i], clp);
         }
         paintChips(chips);
-        s.card.addView(src, Ui.lp(dp(38), dp(6)));
+        s.card.addView(src, Ui.lp(dp(42), dp(6)));
 
-        TextView tail = Ui.text(this,
-                "直连下不动就换加速。加速经 gh-proxy.com 中转，两条路的包都按清单校验 sha256。",
-                11, th.sub, false);
-        tail.setLineSpacing(dp(3), 1f);
+        TextView tail = Ui.text(this, "直连慢可换加速，均校验 sha256。", 11, th.sub, false);
         tail.setPadding(0, dp(8), 0, 0);
         s.card.addView(tail);
 
         if (sp.ok()) {
-            TextView note = Ui.text(this, "下载 " + Installer.mb(sp.download) + "（装完即清）",
-                    11.5f, th.sub, false);
-            note.setLineSpacing(dp(2), 1f);
+            TextView note = Ui.mono(this, "DOWNLOAD " + Installer.mb(sp.download) + " · 装完即清",
+                    10f, th.muted, false);
             note.setPadding(0, dp(6), 0, 0);
             s.card.addView(note);
         }
@@ -2717,7 +2992,6 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         View ok = Ui.button(this, "去选包", Ui.GHOST);
         View use = Ui.button(this, "在线获取", Ui.PRIMARY);
 
-        // 点这两个按钮都会走 dismiss，得留个标记才能和「取消」分开
         final boolean[] went = {false};
         ok.setOnClickListener(v -> {
             went[0] = true;
@@ -2727,7 +3001,6 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         use.setOnClickListener(v -> {
             went[0] = true;
             s.dlg.dismiss();
-            // 通道已经在这一屏选好了，直接开始下 133MB
             useOnline(dlProxy);
         });
         s.card.addView(Ui.row(this, dp(8), cancelBtn, ok, use), Ui.lp(dp(46), dp(16)));
@@ -2740,22 +3013,25 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         s.show();
     }
 
-    /** 下载源的一个胶囊。外观由 {@link #paintChips} 按当前选择统一画。 */
+    /** 分段控制器的单个选项。 */
     private TextView chip(String label) {
-        TextView t = Ui.text(this, label, 12.5f, th.text, true);
+        TextView t = Ui.text(this, label, 12f, th.text, true);
         t.setGravity(Gravity.CENTER);
         t.setSingleLine(true);
         t.setClickable(true);
+        t.setFocusable(true);
         return t;
     }
 
     private void paintChips(TextView[] chips) {
+        int r = dp(9);
         for (int i = 0; i < chips.length; i++) {
             boolean on = (i == 1) == dlProxy;
-            chips[i].setTextColor(on ? 0xFFFFFFFF : th.text);
-            chips[i].setBackground(on ? Ui.round(th.brand, dp(9))
-                    : Ui.ripple(Ui.outline(th.cardAlt, dp(9), Math.max(1, dp(1)), th.line),
-                            th.ripple));
+            chips[i].setTextColor(on ? 0xFFFFFFFF : th.sub);
+            chips[i].setTypeface(on ? Ui.semiBold() : Ui.medium());
+            chips[i].setBackground(on
+                    ? Ui.surface(this, th.brand, th.brand2, 9f, 0x30FFFFFF, 0x48FFFFFF)
+                    : Ui.ripple(Ui.round(0x00000000, r), r, th.ripple));
         }
     }
 
@@ -2765,32 +3041,42 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(12), 0, dp(12), 0);
+        row.setPadding(dp(11), 0, dp(11), 0);
+        int r = dp(12);
         row.setBackground(Ui.ripple(
-                Ui.outline(th.cardAlt, dp(10), Math.max(1, dp(1)), th.line), th.ripple));
+                Ui.surface(this, th.cardTop, th.cardAlt, 12f, th.line, th.highlight),
+                r, th.ripple));
+        Ui.pressable(row);
 
-        TextView n = Ui.text(this, no, 11.5f, th.brand, true);
+        TextView n = Ui.mono(this, no, 11f, th.brand, true);
         n.setGravity(Gravity.CENTER);
-        n.setBackground(Ui.round(soft(th.brand), dp(8)));
-        row.addView(n, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        n.setIncludeFontPadding(false);
+        n.setBackground(Ui.outline(Ui.soft(th.brand), dp(8),
+                Math.max(1, dp(0.8f)), Ui.alpha(th.brand, th.dark ? 0x48 : 0x30)));
+        row.addView(n, new LinearLayout.LayoutParams(dp(26), dp(26)));
 
         LinearLayout mid = new LinearLayout(this);
         mid.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams midLp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         midLp.setMarginStart(dp(10));
-        mid.addView(Ui.text(this, name, 13, th.text, true));
-        TextView dsc = Ui.text(this, desc, 11, th.sub, false);
+        TextView nm = Ui.text(this, name, 12.5f, th.text, true);
+        nm.setSingleLine(true);
+        nm.setEllipsize(TextUtils.TruncateAt.END);
+        mid.addView(nm);
+        TextView dsc = Ui.mono(this, desc, 10f, th.sub, false);
+        dsc.setSingleLine(true);
         dsc.setPadding(0, dp(2), 0, 0);
         mid.addView(dsc);
         row.addView(mid, midLp);
 
-        row.addView(Ui.text(this, "\u2197", 15, th.sub, false),
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT));
+        Glyph.External ext = new Glyph.External(this, th.muted);
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        elp.setMarginStart(dp(6));
+        row.addView(ext, elp);
 
         row.setClickable(true);
+        row.setFocusable(true);
         row.setOnClickListener(v -> {
             openUrl(url);
             dlg.dismiss();
@@ -2975,10 +3261,6 @@ public class MainActivity extends Activity implements Reporter, Diag.Host {
 
     private int dp(float v) {
         return Ui.dp(this, v);
-    }
-
-    private static int soft(int color) {
-        return (color & 0x00FFFFFF) | 0x22000000;
     }
 
     private static long parseLong(String s) {

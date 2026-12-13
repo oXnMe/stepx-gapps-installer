@@ -49,61 +49,68 @@ final class Diag {
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
         FrameLayout shell = new FrameLayout(a);
-        shell.setPadding(Ui.dp(a, 14), Ui.dp(a, 28), Ui.dp(a, 14), Ui.dp(a, 28));
+        final int padH = Ui.dp(a, 14);
+        final int padV = Ui.dp(a, 24);
+        shell.setPadding(padH, padV, padH, padV);
+        shell.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
+            v.setPadding(padH, padV + bars.top, padH, padV + bars.bottom);
+            return insets;
+        });
 
         LinearLayout card = new LinearLayout(a);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Ui.round(th.card, Ui.dp(a, 16)));
+        card.setBackground(Ui.modalBg(a, 22f));
+        card.setElevation(Ui.dp(a, 12));
 
         // ---- 头 ----
         LinearLayout head = new LinearLayout(a);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(Ui.dp(a, 16), Ui.dp(a, 14), Ui.dp(a, 8), Ui.dp(a, 14));
+        head.setPadding(Ui.dp(a, 16), Ui.dp(a, 14), Ui.dp(a, 14), Ui.dp(a, 12));
 
         LinearLayout titles = new LinearLayout(a);
         titles.setOrientation(LinearLayout.VERTICAL);
-        titles.addView(Ui.text(a, "诊断信息", 16, th.text, true));
+        TextView ttl = Ui.text(a, "诊断信息", 17, th.text, true);
+        ttl.setTypeface(Ui.semiBold());
+        titles.addView(ttl);
         TextView sub = Ui.label(a, "FULL LOG / EXPORTABLE");
-        sub.setPadding(0, Ui.dp(a, 4), 0, 0);
-        titles.addView(sub);        head.addView(titles, new LinearLayout.LayoutParams(0,
+        sub.setPadding(0, Ui.dp(a, 3), 0, 0);
+        titles.addView(sub);
+        head.addView(titles, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView close = Ui.text(a, "\u2715", 15, th.sub, false);
-        close.setGravity(Gravity.CENTER);
-        close.setPadding(Ui.dp(a, 10), Ui.dp(a, 10), Ui.dp(a, 10), Ui.dp(a, 10));
-        close.setClickable(true);
-        close.setOnClickListener(v -> dlg.dismiss());
-        head.addView(close, new LinearLayout.LayoutParams(Ui.dp(a, 40), Ui.dp(a, 40)));
+        View close = Ui.closeButton(a, dlg::dismiss);
+        head.addView(close, new LinearLayout.LayoutParams(Ui.dp(a, 32), Ui.dp(a, 32)));
 
         card.addView(head, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(divider(a, th));
+        card.addView(Ui.divider(a));
 
-        // ---- 正文 ----
+        // ---- 正文（凹槽终端容器） ----
         final TextView body = Ui.mono(a, host.report(), 10.5f, th.text, false);
         body.setTextIsSelectable(true);
-        body.setLineSpacing(Ui.dp(a, 3), 1f);
-        body.setPadding(Ui.dp(a, 16), Ui.dp(a, 12), Ui.dp(a, 16), Ui.dp(a, 16));
+        body.setLineSpacing(Ui.dp(a, 3.5f), 1f);
+        body.setPadding(Ui.dp(a, 12), Ui.dp(a, 10), Ui.dp(a, 12), Ui.dp(a, 12));
 
         ScrollView sc = new ScrollView(a);
         sc.setVerticalScrollBarEnabled(false);
+        sc.setBackground(Ui.outline(th.well, Ui.dp(a, 12), Math.max(1, Ui.dp(a, 0.8f)), th.line));
         sc.addView(body, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(sc, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        scLp.setMargins(Ui.dp(a, 12), Ui.dp(a, 10), Ui.dp(a, 12), Ui.dp(a, 10));
+        card.addView(sc, scLp);
 
-        card.addView(divider(a, th));
+        card.addView(Ui.divider(a));
 
         // ---- 底 ----
         LinearLayout foot = new LinearLayout(a);
         foot.setOrientation(LinearLayout.VERTICAL);
         foot.setPadding(Ui.dp(a, 14), Ui.dp(a, 10), Ui.dp(a, 14), Ui.dp(a, 14));
 
-        // 用户不知道这份东西该给谁、给了有没有用 —— 一句话说清用途
-        TextView hint = Ui.text(a,
-                "出问题把这整份发出去。",
-                11, th.sub, false);
+        TextView hint = Ui.text(a, "反馈问题时附上此报告。", 11, th.sub, false);
         hint.setLineSpacing(Ui.dp(a, 3), 1f);
         hint.setPadding(0, 0, 0, Ui.dp(a, 10));
         foot.addView(hint, new LinearLayout.LayoutParams(
@@ -132,17 +139,12 @@ final class Diag {
         dlg.setContentView(shell);
 
         Window w = dlg.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            WindowManager.LayoutParams lp = w.getAttributes();
-            lp.dimAmount = 0.5f;
-            w.setAttributes(lp);
-            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-        }
+        Ui.styleDialogWindow(w);
         dlg.show();
         if (w != null) {
             w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         }
+        Ui.animateEnter(card);
 
         // 打开就开采：面板先给已有的一半，shell 那段回来之后整篇替换。
         // 用 isShowing() 挡一下 —— 用户可能两秒内就关了面板。
@@ -150,13 +152,5 @@ final class Diag {
         host.collect(text -> {
             if (dlg.isShowing()) body.setText(text);
         });
-    }
-
-    private static View divider(Activity a, Ui.Theme th) {
-        View v = new View(a);
-        v.setBackgroundColor(th.line);
-        v.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(a, 0.7f))));
-        return v;
     }
 }

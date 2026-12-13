@@ -101,8 +101,18 @@ def scan(data):
 
 
 def patch_bytes(data):
-    """返回 (新内容, 改动字节数)。已经是空的就原样返回。"""
-    pos, size = scan(data)
+    """返回 (新内容, 改动字节数)。已经是空的就原样返回。
+
+    这份 cache 里没有目标记录时也原样返回：Play 清过数据之后，experiment-flags
+    还没从服务端拉到这条 flag，「本地拦截清单为空」本来就成立，不该连累 db 侧
+    的 override —— 那一步才是真正让 Play 不再拦整页的地方。
+    """
+    try:
+        pos, size = scan(data)
+    except ValueError as exc:
+        if str(exc) == 'target missing':
+            return data, 0
+        raise
     if size == 0:
         return data, 0
     return data[:pos] + b'\x00\x00\x00\x00' + data[pos + 4 + size:], 4 + size

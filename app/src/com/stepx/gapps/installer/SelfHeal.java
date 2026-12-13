@@ -552,12 +552,23 @@ final class SelfHeal {
     }
 
     private static void gmsRestart(Shell sh, Reporter r) {
+        gmsRestart(sh, r, true);
+    }
+
+    /**
+     * 安全重启 GMS 进程（四步顺序固定，见 README §8.3）。
+     *
+     * @param launchPlay true = 重启完成后顺手拉起 Play 商店；
+     *                   false = 只停掉 Play、不自动跳前台（供认证页「刷新缓存与 Checkin」复用）
+     */
+    static void gmsRestart(Shell sh, Reporter r, boolean launchPlay) {
         r.line("  1/4 结束 GMS 进程（am crash）", Reporter.INFO);
         sh.exec("am crash " + GMS, 40);
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 6 && !Thread.currentThread().isInterrupted(); i++) {
             sleep(1000);
             if (!gmsAlive(sh)) break;
         }
+        if (Thread.currentThread().isInterrupted()) return;
         if (gmsAlive(sh)) {
             r.line("      am crash 没效果，改用 force-stop", Reporter.WARN);
             sh.exec("am force-stop " + GMS, 40);
@@ -570,28 +581,38 @@ final class SelfHeal {
         sh.exec("am force-stop " + GMS, 40);
         sh.exec("cmd activity force-stop " + GMS, 40);
         sleep(2000);
+        if (Thread.currentThread().isInterrupted()) return;
 
         r.line("  3/4 抬高 standby bucket", Reporter.INFO);
         sh.exec("cmd activity set-standby-bucket " + GMS + " active", 40);
 
         r.line("  4/4 拉起 GMS", Reporter.INFO);
         sh.exec("am startservice -n " + GMS + "/.ads.identifier.service.AdvertisingIdService", 40);
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 8 && !Thread.currentThread().isInterrupted(); i++) {
             sleep(2000);
             if (gmsAlive(sh)) break;
         }
+        if (Thread.currentThread().isInterrupted()) return;
 
         if (!gmsAlive(sh)) {
             r.line("      仍未起来，让 Play 去 bind 它", Reporter.WARN);
             restartPlay(sh);
-            for (int i = 0; i < 10; i++) {
+            for (int i = 0; i < 10 && !Thread.currentThread().isInterrupted(); i++) {
                 sleep(2000);
                 if (gmsAlive(sh)) break;
             }
+            if (!launchPlay) {
+                sh.exec("am force-stop " + PLAY, 40);
+            }
+            return;
         }
 
         // GMS 换了新进程，Play 手里还是旧 binder，必须让它重连
-        if (gmsAlive(sh)) restartPlay(sh);
+        if (launchPlay) {
+            restartPlay(sh);
+        } else {
+            sh.exec("am force-stop " + PLAY, 40);
+        }
     }
 
     private static void restartPlay(Shell sh) {
@@ -652,7 +673,8 @@ final class SelfHeal {
         return Status.off(enabledState(sh, pkg));
     }
 
-    private static List<String> pmPaths(Shell sh, String pkg) {
+    /** 包当前所有 APK 的绝对路径（分片包会有多条）。重装流程要靠它取备份来源。 */
+    static List<String> pmPaths(Shell sh, String pkg) {
         List<String> out = new ArrayList<>();
         for (String ln : sh.exec("pm path " + pkg, 40).stdout().split("\n")) {
             String s = ln.trim();
