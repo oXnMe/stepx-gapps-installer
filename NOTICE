@@ -3,64 +3,53 @@ Copyright (C) 2026 the stepx-gapps-installer contributors
 Licensed under the GNU Affero General Public License v3.0 only (see LICENSE).
 
 ===============================================================================
-一、注入链路的来源
+一、上游来源（AGPL-3.0-only）
 ===============================================================================
 
-本项目的「注入」能力来自社区项目：
+注入链路源自社区项目：
 
-    stepx-companion   https://github.com/xydzf520/stepx
-    许可：AGPL-3.0-only
-    路径基准：该仓库 handoff/google-play-stepx/ 下的 module/ 与 tools/
-              （早先版本把 module/ 放在仓库根目录，两个位置都出现过）
+  stepx-companion   https://github.com/xydzf520/stepx
+  许可：AGPL-3.0-only
+  路径基准：handoff/google-play-stepx/{module,tools}（旧版位于根目录 module/）
 
-按来源分三类，均在 app/assets/payload/ 下：
+按来源分三类（载荷位于 app/assets/payload/）：
 
-  原样取自上游
-    inject.py                 ptrace 进入 system_server 执行载荷，改 PackageManager
-                              的内存态权限位。30,229 B，sha256 27930528…
-                              与应用内「关于」页显示的一致。
+  1. 原样取自上游
+     - inject.py
+       ptrace 注入 system_server 修改内存态权限位（30,229 B，sha256 27930528…）。
 
-  在上游基础上修改（衍生作品，仍按 AGPL-3.0-only）
-    boot.py                   上游 module/boot.py。一条尝试的骨架照搬上游：flock 抢锁
-                              → boot_id 去重（含 last.json 语义）→ 睡 12s → fork →
-                              chroot → 换 uid 1000 → 写 /proc/self/attr/current →
-                              定位唯一的 system_server → mmap 回传结果 →
-                              25s 软超时 / 32s 硬超时 → 校验输出契约。
-                              本项目把它抽成 attempt()，另加两处：probe 通道
-                              （指定载荷、切换身份、只读槽位）与注入收尾的解禁阶段
-                              （inject-enable.py）。
-    boot-adapter.py           上游 module/launcher.py。上游的「父进程 execv 原厂
-                              launcher，子进程 setsid 后跑 boot.py」原样保留；本项目
-                              改了三处：STOCK 换成不带日期的文件名（找不到退回旧名）、
-                              抽出 BASE / STATE 常量、写错误日志前补建状态目录。
+  2. 基于上游修改（衍生作品，仍按 AGPL-3.0-only）
+     - boot.py（源自 module/boot.py）
+       沿用开机注入骨架与契约校验；抽为 attempt()，新增 probe 通道与开机解禁阶段。
+     - boot-adapter.py（源自 module/launcher.py）
+       沿用父进程 execv 原厂启动器、子进程拉起 boot.py 的结构；改用无日期 STOCK 名
+       （兼容旧名）、抽取路径常量并在写日志前补建状态目录。
+     - inject-enable.py（源自 module/inject.py）
+       沿用上游注入骨架，仅将内嵌 DEX 与类名替换为本项目自有的 stepx.EnableProbe。
 
-  本项目自有
-    deploy.py  deploy-run.py  repair.py  recover.py  read-last.py
-    read-compat.py  arm-play-compat.py  play-compat.py
-    inject-enable.py       inject.py 的副本，只换掉内嵌 dex 与要加载的类名，
-                           注入骨架逐字节沿用上游；换进去的 stepx.EnableProbe
-                           是本项目自有代码（源码见 payload-src/）
-    payload-src/           探针 Java 源码与构建脚本（javac + d8 生成 dex）
-    以及 app/src/ 下的全部 Java 代码。
+  3. 本项目自有
+     - 载荷脚本：deploy.py、deploy-run.py、repair.py、recover.py、read-last.py、
+                 read-compat.py、arm-play-compat.py、play-compat.py
+     - 探针源码与构建：payload-src/（stepx.EnableProbe）
+     - 应用代码：app/src/ 全部 Java 源码
 
 ===============================================================================
-二、随附的应用
+二、外部应用与版权声明
 ===============================================================================
 
-本应用不内置、也不分发 Google 的任何二进制：
+本应用不内置、也不分发任何 Google 二进制文件：
 
-  - GSF（com.google.android.gsf）、GMS（com.google.android.gms）、
-    Play 商店（com.android.vending）的版权归 Google LLC。
-  - 运行时可从 MindTheGapps（https://github.com/MindTheGapps）的 release zip
-    中取用这三个 APK；本应用只按原厂签名取用，不重打包、不重签名。
-  - 也可由用户自行从 APKMirror 等处下载后通过「选包」导入。
-  - MindTheGapps 自身的许可与声明见其仓库。
+  - GSF（com.google.android.gsf）、GMS（com.google.android.gms）与
+    Play 商店（com.android.vending）版权均归 Google LLC。
+  - 运行时可从 MindTheGapps（https://github.com/MindTheGapps）release zip 按原厂
+    签名取用，或由用户自行从 APKMirror 等处下载导入；本应用不重打包、不重签名。
+  - MindTheGapps 的许可与声明见其官方仓库。
 
 ===============================================================================
 三、第三方库
 ===============================================================================
 
-  Shizuku api / provider 13.1.5
-    Copyright (C) RikkaApps
-    Apache License 2.0 —— https://github.com/RikkaApps/Shizuku-API
-    以 aar 形式在构建时从 Maven Central 拉取，随 APK 一起打包进 dex。
+  Shizuku API / Provider 13.1.5
+  Copyright (C) RikkaApps
+  License: Apache-2.0（https://github.com/RikkaApps/Shizuku-API）
+  构建时从 Maven Central 拉取 aar 并打包进 APK dex。
