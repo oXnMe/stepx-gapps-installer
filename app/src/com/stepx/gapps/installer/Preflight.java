@@ -7,7 +7,7 @@ import java.util.Map;
  * 阶段 0：安全阀。
  *
  * inject.py 把三样东西写死在代码里 —— libc.so / libart.so 的 SHA-256，以及三个偏移
- * （libc+0x79170 / libc+0xd77c0 / libart+0x669a4c）。**固件一 OTA 就必然失配**，
+ * （libc+0x790f0 / libc+0xd7740 / libart+0x669a4c）。**固件一 OTA 就必然失配**，
  * 那时注入会在 system_server 里 assert 失败。所以装包之前先把这几样算出来比一遍。
  *
  * 为什么能算：shell 读不了 /proc/<system_server>/maps（Permission denied），
@@ -15,8 +15,8 @@ import java.util.Map;
  */
 final class Preflight {
 
-    static final String LIBC_SHA = "76a754389a8242328cec7c1fed868289a27eb843d49175e1e0ada83f9b60f6da";
-    static final String LIBART_SHA = "5d6a675fc9931595266623b7b682ec5c513128739f8194b64db289b3fddb0836";
+    static final String LIBC_SHA = "6da2c1a034019c6860c0942da8a91c3e44cdf3846c687076f6f35ea42507d8cd";
+    static final String LIBART_SHA = "25320e22d3571a426f61ab826758e48842d103d5168de7403439fc6723ec0f63";
 
     /** 已知能跑机型的 device 名。列表外不拦，只警告 —— 别人家的 StepX 可能换了代号。 */
     private static final String[] KNOWN_DEVICES = {"pandora"};

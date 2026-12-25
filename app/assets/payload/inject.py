@@ -17,7 +17,7 @@ maps=open('/proc/'+str(pid)+'/maps').read().splitlines()
 def image_base(name):
  lines=[l.split() for l in maps if l.endswith('/'+name)];assert lines
  return min(int(l[0].split('-')[0],16)-int(l[2],16) for l in lines)
-for soname,expected in {'libc.so':'76a754389a8242328cec7c1fed868289a27eb843d49175e1e0ada83f9b60f6da','libart.so':'5d6a675fc9931595266623b7b682ec5c513128739f8194b64db289b3fddb0836'}.items():
+for soname,expected in {'libc.so':'6da2c1a034019c6860c0942da8a91c3e44cdf3846c687076f6f35ea42507d8cd','libart.so':'25320e22d3571a426f61ab826758e48842d103d5168de7403439fc6723ec0f63'}.items():
  paths={l.split()[-1] for l in maps if l.endswith('/'+soname)}
  assert len(paths)==1, 'Ambiguous native image'
  assert hashlib.sha256(open(paths.pop(),'rb').read()).hexdigest()==expected, 'Unsupported Android native image: '+soname
@@ -58,8 +58,8 @@ try:
     out.setdefault('art_handled_signals',[]).append({'pc':hex(ret.pc),'fault':hex(fault),'mapping':mapping.strip()});pt(7,t,0,11);continue
    raise RuntimeError('unexpected stop '+label+' pc='+hex(ret.pc)+' sig='+str(os.WSTOPSIG(st))+' fault='+hex(fault)+' mapping='+mapping.strip())
   raise RuntimeError('Too many ART handled signals')
- assert call(cb+0x79170,[],'getpid')==pid
- arena=call(cb+0xd77c0,[0,1024*1024,3,0x22,-1,0],'mmap');assert 0x10000<arena<0xffffffffffff0000
+ assert call(cb+0x790f0,[],'getpid')==pid
+ arena=call(cb+0xd7740,[0,1024*1024,3,0x22,-1,0],'mmap');assert 0x10000<arena<0xffffffffffff0000
  cursor=arena+0x1000
  def alloc(b):
   global cursor

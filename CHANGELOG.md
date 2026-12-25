@@ -2,6 +2,12 @@
 
 发版时 `.github/workflows/build.yml` 按 tag 名读取对应 `## vX.Y` 小节作为 Release 正文（缺失时使用通用说明）。新版本追加在顶部。
 
+## v0.38
+
+**适配**
+
+- 适配 StepOS build 43 固件：更新 `libc.so` / `libart.so` SHA-256 校验值，以及 `inject.py` / `inject-enable.py` 的 `getpid`（`0x790f0`）与 `mmap`（`0xd7740`）偏移。
+
 ## v0.37
 
 **新增**
